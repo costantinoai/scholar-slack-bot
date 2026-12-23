@@ -157,6 +157,8 @@ The responsive page at [http://localhost:5000](http://localhost:5000) offers:
 - Settings editor: adjust database locations, Slack config path, and API call delay. Changes are saved to `settings.json` for future runs.
 - Utilities: clear all cache and run the project's tests. Destructive actions prompt for confirmation.
 
+The interface has no login, so it is served to this machine only, refuses requests coming from other websites, and never displays the stored Slack token (type a new token into its field to replace it; leave the field empty to keep it). To reach the page from another computer on a network you trust, start it with `GUI_HOST=0.0.0.0 python gui.py` and open it by the machine's IP address: anyone who can reach it can then change the settings and start the workflow.
+
 ---
 
 ## 📂 Directory Structure  
