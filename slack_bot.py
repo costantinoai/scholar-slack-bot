@@ -5,6 +5,7 @@ Created on Fri Oct  6 21:07:18 2023
 
 @author: costantino_ai
 """
+
 import requests
 import configparser
 import logging
@@ -72,7 +73,9 @@ def make_slack_msg(authors: list, articles: list) -> list:
         # Clean the list (remove duplicates)
         seen_titles = set()
         unique_list_of_articles = [
-            seen_titles.add(d["title"]) or d for d in articles if d["title"] not in seen_titles
+            seen_titles.add(d["title"]) or d
+            for d in articles
+            if d["title"] not in seen_titles
         ]
 
         # Build the message
@@ -109,6 +112,26 @@ def get_slack_config(slack_config_path="./src/slack.config"):
     logger.debug(f"Fetched Slack configuration from {slack_config_path}.")
     return slack_config
 
+
+def escape_slack_text(text) -> str:
+    """Escape the three characters Slack reads as markup in message text.
+
+    Slack treats ``&``, ``<`` and ``>`` as control characters: ``<...>``
+    marks links and mentions. A title such as "Effects for p < 0.05 and
+    n > 30" would otherwise be cut or turned into a broken link, so these
+    characters are replaced by the HTML entities Slack asks for.
+
+    Parameters:
+    - text: The text to show as it is. Anything that is not a string (a
+      missing abstract, a year) is converted to one first.
+
+    Returns:
+    - str: The text with ``&``, ``<`` and ``>`` escaped.
+    """
+    # The ampersand first, so the entities written next are not escaped again.
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def format_pub_message(pub):
     """
     Format an article dictionary for Slack using a specific markdown style.
@@ -138,22 +161,27 @@ def format_pub_message(pub):
     details.append("")  # Adding an empty line at the end
 
     # Adding the title with year in bold, formatted as a clickable link to the details list
-    title = f"*<{pub['pub_url']}|{pub['title']}>*"
+    # The text comes from Google Scholar and may hold "&", "<" or ">", which Slack
+    # would read as markup: each piece is escaped (the link's own "<", "|" and ">"
+    # are written here and stay as they are).
+    title = f"*<{pub['pub_url']}|{escape_slack_text(pub['title'])}>*"
     details.append(title)
 
     # Splitting the authors string into a list of individual authors
     authors = pub["authors"].split(",")
     # Checking if there are fewer than 5 authors
     if len(authors) < 5:
-        details.append(f"Authors: {pub['authors']}")
+        details.append(f"Authors: {escape_slack_text(pub['authors'])}")
     else:
         # If more than 4 authors, display the first author, the count of authors in between, and the last author
-        details.append(f"Authors: {authors[0]}, [+{len(authors)-2}], {authors[-1]}")
+        details.append(
+            f"Authors: {escape_slack_text(authors[0])}, [+{len(authors)-2}], {escape_slack_text(authors[-1])}"
+        )
 
-    details.append(f"Journal: {pub['journal']}")
+    details.append(f"Journal: {escape_slack_text(pub['journal'])}")
     details.append("")  # Adding an empty line after the authors
     # Adding the article abstract in smaller text
-    details.append(f"Abstract: _{pub['abstract']}_")
+    details.append(f"Abstract: _{escape_slack_text(pub['abstract'])}_")
     details.append("")  # Adding an empty line at the end
 
     # Joining the details list into a single string separated by newline characters
@@ -179,7 +207,10 @@ def format_authors_message(authors: list) -> str:
 
     # Construct the message by listing each author with their ID on separate lines, indented
     formatted_authors = "\n".join(
-        [f"\t{author[0]},\t\tGoogle Scholar ID: {author[1]}" for author in authors_sorted]
+        [
+            f"\t{author[0]},\t\tGoogle Scholar ID: {author[1]}"
+            for author in authors_sorted
+        ]
     )
 
     # Add the code block delimiters and the description
@@ -198,7 +229,7 @@ def get_channel_id_by_name(channel_name, token):
     headers = {"Authorization": f"Bearer {token}"}
     params = {
         "types": "public_channel, private_channel",  # Adjust if needed
-        "limit": 1000  # Slack pages results, adjust or paginate if your workspace has many channels
+        "limit": 1000,  # Slack pages results, adjust or paginate if your workspace has many channels
     }
 
     while True:
@@ -238,8 +269,12 @@ def get_user_id_by_name(user_name, token):
             return None
 
         for member in response["members"]:
-            user_handle = member.get("name", "")  # Default to empty string if key is missing
-            real_name = member.get("real_name", "")  # Default to empty string if key is missing
+            user_handle = member.get(
+                "name", ""
+            )  # Default to empty string if key is missing
+            real_name = member.get(
+                "real_name", ""
+            )  # Default to empty string if key is missing
 
             if user_handle == user_name or real_name == user_name:
                 return member["id"]
@@ -261,7 +296,7 @@ def open_im_channel(user_id, token):
     url = "https://slack.com/api/conversations.open"
     headers = {
         "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json; charset=utf-8"
+        "Content-Type": "application/json; charset=utf-8",
     }
     data = {"users": user_id}
 
@@ -279,6 +314,12 @@ def send_to_slack(channel_or_user_name, message, token):
     - If channel_or_user_name is a Slack channel (e.g., "general"), it sends directly.
     - If it's a user name, it opens a DM and sends privately.
     - Otherwise, it logs an error.
+
+    Returns:
+    - dict: Slack's response to the message. When nothing could be sent (no
+      such channel or user, or the DM could not be opened) the dictionary is
+      ``{"ok": False, "error": <reason>}``, so ``response["ok"]`` is always
+      there to check.
     """
 
     # 1. Try to resolve as a channel name
@@ -294,13 +335,22 @@ def send_to_slack(channel_or_user_name, message, token):
         # Found a matching user; open DM and send the message
         dm_channel_id = open_im_channel(user_id, token)
         if dm_channel_id:
-            response = _send_message_to_channel(dm_channel_id, message, token)
-        return response
+            return _send_message_to_channel(dm_channel_id, message, token)
+        # The DM could not be opened (open_im_channel logged why). Answer in
+        # the shape of a Slack response so callers can read "ok" and "error"
+        # instead of failing on a missing value.
+        return {
+            "ok": False,
+            "error": f"could not open a direct message with '{channel_or_user_name}'",
+        }
 
-    # 3. If neither was found, log an error
-    logger.error(
-        f"Error: '{channel_or_user_name}' is not a valid channel or user in this workspace."
-    )
+    # 3. If neither was found, log an error and say so in the same shape:
+    # callers check response["ok"], so returning nothing here made a mistyped
+    # channel name end in a TypeError instead of this message.
+    error = f"'{channel_or_user_name}' is not a valid channel or user in this workspace"
+    logger.error(f"Error: {error}.")
+    return {"ok": False, "error": error}
+
 
 def _send_message_to_channel(channel_id, message, token):
     """

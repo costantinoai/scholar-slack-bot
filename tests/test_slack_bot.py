@@ -122,8 +122,45 @@ def test_send_to_slack_invalid(mock_get_channel, mock_get_user, mock_send):
 
     resp = send_to_slack("unknown", "hi", "token")
 
-    assert resp is None
+    # nothing was sent, and the answer has Slack's shape so callers can read it
+    assert resp["ok"] is False
+    assert "'unknown' is not a valid channel or user" in resp["error"]
     mock_send.assert_not_called()
+
+
+@patch("slack_bot._send_message_to_channel")
+@patch("slack_bot.open_im_channel")
+@patch("slack_bot.get_user_id_by_name")
+@patch("slack_bot.get_channel_id_by_name")
+def test_send_to_slack_user_whose_dm_cannot_be_opened(
+    mock_get_channel, mock_get_user, mock_open_im, mock_send
+):
+    # the user exists but Slack refuses to open the direct message
+    mock_get_channel.return_value = None
+    mock_get_user.return_value = "U1"
+    mock_open_im.return_value = None
+
+    resp = send_to_slack("alice", "hi", "token")
+
+    assert resp["ok"] is False and "alice" in resp["error"]
+    mock_send.assert_not_called()
+
+
+def test_format_pub_message_escapes_slack_control_characters():
+    pub = {
+        "title": "Effects for p < 0.05 & n > 30",
+        "authors": "A <1>,B",
+        "abstract": "R&D <b>bold</b>",
+        "year": "2023",
+        "journal": "J & K",
+        "pub_url": "https://example.org/x",
+    }
+    msg = format_pub_message(pub)
+    # the link itself is kept; the text inside it and around it is escaped
+    assert "*<https://example.org/x|Effects for p &lt; 0.05 &amp; n &gt; 30>*" in msg
+    assert "Authors: A &lt;1&gt;,B" in msg
+    assert "Journal: J &amp; K" in msg
+    assert "Abstract: _R&amp;D &lt;b&gt;bold&lt;/b&gt;_" in msg
 
 
 def test_format_authors_message_sorts_and_formats():
