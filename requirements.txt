@@ -1,4 +1,6 @@
 scholarly
+# scholarly 1.7 imports bibtexparser.bibdatabase, which bibtexparser 2 no longer has
+bibtexparser<2
 tqdm
 requests
 configparser
