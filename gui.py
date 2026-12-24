@@ -17,7 +17,9 @@ lightweight layer over the established workflow.
 from __future__ import annotations
 
 import configparser
+import ipaddress
 import json
+import os
 import sqlite3
 from pathlib import Path
 import logging
@@ -25,8 +27,9 @@ import sys
 from subprocess import run
 from types import SimpleNamespace
 from typing import Iterable
+from urllib.parse import urlsplit
 
-from flask import Flask, redirect, render_template_string, request, url_for
+from flask import Flask, abort, redirect, render_template_string, request, url_for
 
 from main import main as run_workflow
 from fetch_scholar import fetch_pubs_dictionary
@@ -121,6 +124,82 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Who may talk to the interface
+# ---------------------------------------------------------------------------
+
+# The interface has no login: it edits the Slack token and can start the
+# workflow for whoever reaches it.  It therefore listens on the loopback address
+# unless ``GUI_HOST`` says otherwise, and the hook below refuses the two ways a
+# web page on another site could still reach it through the user's own browser.
+DEFAULT_HOST = "127.0.0.1"
+
+# Requests that only read.  Everything else changes files, the cache or Slack.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def listen_host() -> str:
+    """Return the address the server listens on.
+
+    Returns:
+        str: ``GUI_HOST`` from the environment when it is set (for example
+        ``0.0.0.0`` to reach the interface from other machines of a trusted
+        network), otherwise the loopback address, which only this machine can
+        reach.
+    """
+
+    return os.environ.get("GUI_HOST", DEFAULT_HOST)
+
+
+def _names_this_machine(host: str) -> bool:
+    """Tell whether a ``Host`` header addresses this machine directly.
+
+    A web page on another site can have its own name pointed at ``127.0.0.1``
+    (DNS rebinding).  The browser then treats that page as this application's
+    own, but the ``Host`` header still carries the page's name.  ``localhost``
+    and plain IP addresses cannot be re-pointed that way.
+
+    Args:
+        host: The ``Host`` header of a request, with or without a port.
+
+    Returns:
+        bool: ``True`` for ``localhost`` or an IP address, ``False`` otherwise
+        (including an empty or malformed header).
+    """
+
+    # ``urlsplit`` separates the port and the brackets of an IPv6 address.
+    name = urlsplit(f"//{host}").hostname or ""
+    if name == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+@app.before_request
+def _refuse_foreign_requests() -> None:
+    """Reject requests addressed to another name or sent by another website.
+
+    Raises:
+        werkzeug.exceptions.Forbidden: When the ``Host`` header is not this
+            machine's, or when a request that changes something carries the
+            ``Origin`` of a different site.
+    """
+
+    # Every request must be addressed to this machine by name or address.
+    if not _names_this_machine(request.host):
+        abort(403)
+    # Browsers attach ``Origin`` to every form another site submits.  The
+    # interface's own forms send this application's origin, and scripts such as
+    # ``curl`` send none; anything else is another site acting for the user.
+    origin = request.headers.get("Origin")
+    own_origin = request.host_url.rstrip("/")
+    if request.method not in SAFE_METHODS and origin not in (None, own_origin):
+        abort(403)
 
 
 # ---------------------------------------------------------------------------
@@ -352,9 +431,15 @@ def update_settings():
     # in-memory mapping before persisting the file to disk.
     for key in list(slack_settings):
         form_key = f"slack_{key}"
-        if form_key in request.form:
-            slack_settings[key] = request.form[form_key].strip()
-            updated_keys.append(form_key)
+        if form_key not in request.form:
+            continue
+        value = request.form[form_key].strip()
+        # The page never shows the stored token, so its field arrives empty
+        # unless the user typed a new one: empty means "keep the current token".
+        if key == "api_token" and not value:
+            continue
+        slack_settings[key] = value
+        updated_keys.append(form_key)
 
     _save_settings()
     _save_slack_config()
@@ -576,7 +661,11 @@ TEMPLATE = """
               {% for key, value in slack.__dict__.items() %}
               <div class=\"mb-2\">
                 <label class=\"form-label\">{{ key.replace('_', ' ').title() }}</label>
+                {% if key == 'api_token' %}
+                <input type=\"password\" class=\"form-control\" name=\"slack_{{ key }}\" value=\"\" autocomplete=\"off\" placeholder=\"{{ 'Stored. Type a new token to replace it' if value else 'Not set' }}\" data-bs-toggle=\"tooltip\" title=\"Slack api token (never shown)\">
+                {% else %}
                 <input type=\"text\" class=\"form-control\" name=\"slack_{{ key }}\" value=\"{{ value }}\" data-bs-toggle=\"tooltip\" title=\"Slack {{ key.replace('_', ' ') }}\">
+                {% endif %}
               </div>
               {% endfor %}
               <button class=\"btn btn-success\" type=\"submit\">Save Settings</button>
@@ -694,6 +783,7 @@ tooltipTriggerList.map(t=>new bootstrap.Tooltip(t));
 
 if __name__ == "__main__":
     # Running the Flask development server makes the interface available at
-    # http://localhost:5000.  In production environments a proper WSGI server
-    # should be used instead.
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    # http://localhost:5000, from this machine only unless ``GUI_HOST`` names
+    # another address (see ``listen_host``).  In production environments a
+    # proper WSGI server should be used instead.
+    app.run(host=listen_host(), port=5000, debug=False)
